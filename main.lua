@@ -7,7 +7,9 @@ local DEVICE_ID = "anonymous"
 pcall(function() DEVICE_ID = tostring(gethwid()) end)
 if DEVICE_ID == "" or DEVICE_ID == "nil" then DEVICE_ID = "anonymous" end
 local running = true
+local DEBUG = true
 local lastMoveText = nil
+local lastPositionKey = nil
 local bestArrow, bestHead = nil, nil
 local worldArrow, worldHead = nil, nil
 local bestUci = nil
@@ -19,6 +21,10 @@ local fileAxisSign, rankAxisSign = 1, 1
 
 local BOARD_ARROW_HEIGHT = 0.02
 local BOARD_SQUARE_STEP = 0.375
+
+local function debug(message)
+    if DEBUG then print("[New Chess] " .. tostring(message)) end
+end
 
 local function activeTable()
     if cachedTableFolder then return cachedTableFolder end
@@ -250,6 +256,7 @@ local function buildFen(moves)
 end
 
 local function analyze(fen)
+    debug("Sending FEN: " .. tostring(fen))
     local body = game:GetService("HttpService"):JSONEncode({fen=fen, depth=21, analysis_time=1.0, engine="stockfish", target_elo=3000})
     local headers = { ["X-RoChess-Session"] = ROCHESS_SESSION, ["X-RoChess-Device"] = DEVICE_ID }
     if API_KEY ~= "" then headers["X-API-Key"] = API_KEY end
@@ -268,6 +275,8 @@ local function analyze(fen)
         return
     end
     local uci = tostring(result.bestmove or "")
+    debug("FEN: " .. tostring(fen))
+    debug("Best move: " .. uci)
     bestUci = #uci >= 4 and uci or nil
     if false and #uci >= 4 then
         local squares = {}
@@ -433,7 +442,11 @@ task.spawn(function()
             local fen, err = buildFen(moves)
             if not fen then fen, err = livePieceFen(moves) end
             if fen then
-                analyze(fen)
+                local positionKey = fen:match("^(%S+ %S+ %S+ %S+)")
+                if positionKey and positionKey ~= lastPositionKey then
+                    lastPositionKey = positionKey
+                    analyze(fen)
+                end
             elseif err then
                 print("[New Chess] FEN build error: " .. tostring(err))
             end
