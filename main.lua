@@ -7,7 +7,7 @@ local DEVICE_ID = "anonymous"
 pcall(function() DEVICE_ID = tostring(gethwid()) end)
 if DEVICE_ID == "" or DEVICE_ID == "nil" then DEVICE_ID = "anonymous" end
 local running = true
-local DEBUG = false
+local DEBUG = true
 local lastMoveText = nil
 local lastPositionKey = nil
 local pendingMoveText = nil
