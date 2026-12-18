@@ -7,9 +7,11 @@ local DEVICE_ID = "anonymous"
 pcall(function() DEVICE_ID = tostring(gethwid()) end)
 if DEVICE_ID == "" or DEVICE_ID == "nil" then DEVICE_ID = "anonymous" end
 local running = true
-local DEBUG = true
+local DEBUG = false
 local lastMoveText = nil
 local lastPositionKey = nil
+local pendingMoveText = nil
+local pendingMoveReads = 0
 local bestArrow, bestHead = nil, nil
 local worldArrow, worldHead = nil, nil
 local bestUci = nil
@@ -198,6 +200,7 @@ local function applyUci(board, uci)
 end
 
 local function readMoves()
+    local labels = {}
     local moves = {}
     local ui = player and player:FindFirstChildOfClass("PlayerGui")
     local list = ui and ui:FindFirstChild("ChessUI") and ui.ChessUI:FindFirstChild("Moves")
@@ -206,10 +209,16 @@ local function readMoves()
         if item.ClassName == "TextLabel" then
             local text = tostring(item.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
             if text ~= "" and text ~= "Moves" and text ~= "failed to fetch text" and not text:match("^%d+%.$") then
-                moves[#moves + 1] = text
+                local p = item.AbsolutePosition
+                labels[#labels + 1] = {text = text, x = p and p.X or 0, y = p and p.Y or 0}
             end
         end
     end
+    table.sort(labels, function(a, b)
+        if math.abs(a.y - b.y) > 2 then return a.y < b.y end
+        return a.x < b.x
+    end)
+    for _, entry in ipairs(labels) do moves[#moves + 1] = entry.text end
     return moves
 end
 
@@ -263,55 +272,22 @@ local function analyze(fen)
     local ok, raw = pcall(function() return httppost(API_URL, body, "application/json", headers) end)
     if not ok then
         print("[New Chess] Error FEN: " .. tostring(fen) .. " | request failed: " .. tostring(raw))
-        return
+        return false
     end
     local decoded, result = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
     if not decoded or type(result) ~= "table" then
         print("[New Chess] Error FEN: " .. tostring(fen) .. " | invalid API response")
-        return
+        return false
     end
     if not result.bestmove then
         print("[New Chess] Error FEN: " .. tostring(fen) .. " | " .. tostring(result.detail or result.error or "no best move"))
-        return
+        return false
     end
     local uci = tostring(result.bestmove or "")
     debug("FEN: " .. tostring(fen))
     debug("Best move: " .. uci)
     bestUci = #uci >= 4 and uci or nil
-    if false and #uci >= 4 then
-        local squares = {}
-        for _, child in ipairs(player.PlayerGui.Board2D.Board.Squares:GetChildren()) do
-            if child.ClassName == "Frame" then squares[#squares + 1] = child end
-        end
-        local first, second, ninth = squares[1], squares[2], squares[9]
-        if first and second and ninth then
-            local p1, p2, p9 = first.AbsolutePosition, second.AbsolutePosition, ninth.AbsolutePosition
-            local dx, dy = p2.X - p1.X, p9.Y - p1.Y
-            local function center(square)
-                local file = string.find(files, square:sub(1, 1), 1, true) - 1
-                local row = 8 - tonumber(square:sub(2, 2))
-                return Vector2.new(p1.X + dx * file + dx * 0.5, p1.Y + dy * row + dy * 0.5)
-            end
-            local from, to = center(uci:sub(1, 2)), center(uci:sub(3, 4))
-            if not bestArrow then
-                bestArrow = Drawing.new("Line")
-                bestHead = Drawing.new("Triangle")
-            end
-            local vx, vy = to.X - from.X, to.Y - from.Y
-            local length = math.sqrt(vx * vx + vy * vy)
-            if length > 0 then
-                local ux, uy = vx / length, vy / length
-                local px, py = -uy, ux
-                local shaftEnd = Vector2.new(to.X - ux * 18, to.Y - uy * 18)
-                bestArrow.From, bestArrow.To = from, shaftEnd
-                bestArrow.Color, bestArrow.Thickness, bestArrow.Visible = Color3.fromRGB(40, 220, 80), 4, true
-                bestHead.PointA = to
-                bestHead.PointB = Vector2.new(to.X - ux * 18 + px * 9, to.Y - uy * 18 + py * 9)
-                bestHead.PointC = Vector2.new(to.X - ux * 18 - px * 9, to.Y - uy * 18 - py * 9)
-                bestHead.Color, bestHead.Filled, bestHead.Visible = Color3.fromRGB(40, 220, 80), true, true
-            end
-        end
-    end
+    return true
 end
 
 local RunService = game:GetService("RunService")
@@ -437,18 +413,24 @@ task.spawn(function()
     while running do
         local moves = readMoves()
         local key = table.concat(moves, " ")
-        if key ~= lastMoveText and #moves > 0 and cachedTableFolder then
-            lastMoveText = key
-            local fen, err = buildFen(moves)
-            if not fen then fen, err = livePieceFen(moves) end
-            if fen then
-                local positionKey = fen:match("^(%S+ %S+ %S+ %S+)")
-                if positionKey and positionKey ~= lastPositionKey then
-                    lastPositionKey = positionKey
-                    analyze(fen)
+        if #moves > 0 and cachedTableFolder then
+            if key == pendingMoveText then
+                pendingMoveReads = pendingMoveReads + 1
+            else
+                pendingMoveText = key
+                pendingMoveReads = 1
+            end
+            if pendingMoveReads >= 2 and key ~= lastMoveText then
+                local fen, err = buildFen(moves)
+                if fen then
+                    local positionKey = fen:match("^(%S+ %S+ %S+ %S+)")
+                    if positionKey and positionKey ~= lastPositionKey and analyze(fen) then
+                        lastPositionKey = positionKey
+                        lastMoveText = key
+                    end
+                elseif err and DEBUG then
+                    print("[New Chess] FEN build error: " .. tostring(err))
                 end
-            elseif err then
-                print("[New Chess] FEN build error: " .. tostring(err))
             end
         end
         task.wait(0.5)
