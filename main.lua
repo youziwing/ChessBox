@@ -12,6 +12,8 @@ local lastMoveText = nil
 local lastPositionKey = nil
 local pendingMoveText = nil
 local pendingMoveReads = 0
+local parseFailKey = nil
+local parseFailReads = 0
 local bestArrow, bestHead = nil, nil
 local worldArrow, worldHead = nil, nil
 local bestUci = nil
@@ -422,13 +424,28 @@ task.spawn(function()
             end
             if pendingMoveReads >= 2 and key ~= lastMoveText then
                 local fen, err = buildFen(moves)
+                if not fen then
+                    if key == parseFailKey then
+                        parseFailReads = parseFailReads + 1
+                    else
+                        parseFailKey = key
+                        parseFailReads = 1
+                    end
+                    if parseFailReads >= 3 then
+                        fen, err = livePieceFen(moves)
+                        parseFailReads = 0
+                    end
+                else
+                    parseFailKey = nil
+                    parseFailReads = 0
+                end
                 if fen then
                     local positionKey = fen:match("^(%S+ %S+ %S+ %S+)")
                     if positionKey and positionKey ~= lastPositionKey and analyze(fen) then
                         lastPositionKey = positionKey
                         lastMoveText = key
                     end
-                elseif err and DEBUG then
+                elseif err and DEBUG and parseFailReads == 1 then
                     print("[New Chess] FEN build error: " .. tostring(err))
                 end
             end
