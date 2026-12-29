@@ -16,6 +16,9 @@ local parseFailKey = nil
 local parseFailReads = 0
 local bestArrow, bestHead = nil, nil
 local worldArrow, worldHead = nil, nil
+local mateMarker = nil
+local mateSquare = nil
+local mateDistance = nil
 local bestUci = nil
 local files = "abcdefgh"
 local cachedBoardPart = nil
@@ -266,6 +269,12 @@ local function buildFen(moves)
     return table.concat(rows, "/") .. " " .. (white and "w" or "b") .. " " .. rights .. " - 0 " .. tostring(math.floor(#moves / 2) + 1)
 end
 
+local function moveListStartsAtGameStart(moves)
+    if not moves or #moves == 0 then return false end
+    local board = initialBoard()
+    return parseMove(board, moves[1], true) ~= nil
+end
+
 local function analyze(fen)
     debug("Sending FEN: " .. tostring(fen))
     local body = game:GetService("HttpService"):JSONEncode({fen=fen, depth=21, analysis_time=1.0, engine="stockfish", target_elo=3000})
@@ -289,6 +298,31 @@ local function analyze(fen)
     debug("FEN: " .. tostring(fen))
     debug("Best move: " .. uci)
     bestUci = #uci >= 4 and uci or nil
+    mateSquare, mateDistance = nil, result.mate
+    if type(result.mate) == "number" then
+        local boardText, side = fen:match("^(%S+) ([wb])")
+        if boardText then
+            local rows = {}
+            for row in boardText:gmatch("[^/]+") do rows[#rows + 1] = row end
+            local targetSide = result.mate < 0 and side or (side == "w" and "b" or "w")
+            for rank = 8, 1, -1 do
+                local file = 1
+                local row = rows[9 - rank] or ""
+                for i = 1, #row do
+                    local token = row:sub(i, i)
+                    local n = tonumber(token)
+                    if n then
+                        file = file + n
+                    else
+                        if token:lower() == "k" and ((token == token:upper()) == (targetSide == "w")) then
+                            mateSquare = string.sub(files, file, file) .. tostring(rank)
+                        end
+                        file = file + 1
+                    end
+                end
+            end
+        end
+    end
     return true
 end
 
@@ -368,6 +402,7 @@ RunService.RenderStepped:Connect(function()
         if not bestUci then
             if worldArrow then worldArrow.Visible = false end
             if worldHead then worldHead.Visible = false end
+            if mateMarker then mateMarker.Visible = false end
             return
         end
         local function worldSquare(square)
@@ -409,6 +444,24 @@ RunService.RenderStepped:Connect(function()
         worldHead.PointB = Vector2.new(to.X - ux * 18 + px * 9, to.Y - uy * 18 + py * 9)
         worldHead.PointC = Vector2.new(to.X - ux * 18 - px * 9, to.Y - uy * 18 - py * 9)
         worldHead.Color, worldHead.Filled, worldHead.ZIndex, worldHead.Visible = Color3.fromRGB(40, 220, 80), true, 100, true
+        if mateSquare then
+            local kingPoint, kingVisible = WorldToScreen(worldSquare(mateSquare))
+            if kingVisible then
+                if not mateMarker then mateMarker = Drawing.new("Circle") end
+                mateMarker.Position = kingPoint
+                mateMarker.Radius = 25
+                mateMarker.NumSides = 32
+                mateMarker.Color = Color3.fromRGB(255, 60, 60)
+                mateMarker.Thickness = 4
+                mateMarker.Filled = false
+                mateMarker.ZIndex = 101
+                mateMarker.Visible = true
+            elseif mateMarker then
+                mateMarker.Visible = false
+            end
+        elseif mateMarker then
+            mateMarker.Visible = false
+        end
 end)
 
 task.spawn(function()
@@ -416,6 +469,15 @@ task.spawn(function()
         local moves = readMoves()
         local key = table.concat(moves, " ")
         if #moves > 0 and cachedTableFolder then
+            if not moveListStartsAtGameStart(moves) then
+                pendingMoveText = nil
+                pendingMoveReads = 0
+                parseFailKey = nil
+                parseFailReads = 0
+                lastMoveText = nil
+                task.wait(0.25)
+                continue
+            end
             if key == pendingMoveText then
                 pendingMoveReads = pendingMoveReads + 1
             else
